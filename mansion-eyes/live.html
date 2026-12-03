@@ -50,6 +50,11 @@ table{border-collapse:collapse;width:100%;font-size:.88rem;background:var(--bg-s
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);white-space:nowrap}
 th{background:var(--clay);font-weight:600}
 a{color:var(--accent)}
+a.btn{text-decoration:none;display:inline-flex;align-items:center}
+.thumb-cell{display:flex;align-items:center;gap:6px}
+.thumb{width:44px;height:44px;object-fit:contain;border-radius:8px;background:#f3e6dc;display:block}
+.pill.need{background:var(--error-bg);color:var(--error-ink);font-size:.75rem;font-weight:600}
+td.wrap{white-space:normal;min-width:220px;max-width:360px}
 .meter{height:6px;border-radius:3px;background:var(--clay);overflow:hidden;width:80px}
 .meter span{display:block;height:100%;width:0;background:var(--accent);transition:width .1s}
 </style>
@@ -61,7 +66,7 @@ a{color:var(--accent)}
       <h1>Mansion Eyes · Live</h1>
       <div class="muted">Talk to Gemini and show it each item. It saves them to the Home Lab inventory.</div>
     </div>
-    <div><span id="status" class="pill">Off</span></div>
+    <div class="row" style="margin-top:0"><a class="btn ghost" href="/#/homelab/inventory">View Inventory Cards</a><span id="status" class="pill">Off</span></div>
   </header>
 
   <div id="signin" class="card" style="display:none">
@@ -420,7 +425,18 @@ $('preview2').onclick=function(){doImport(true);};
 $('importBtn').onclick=function(){doImport(false);};
 
 /* ---------- inventory table ---------- */
-(function(){var tr=$('thead');['','id'].concat(COLS.slice(1)).forEach(function(c){var th=document.createElement('th');th.textContent=c.replace(/_/g,' ');tr.appendChild(th);});})();
+var TABLE_COLS=COLS.slice(0,13).concat(['verbal_notes','notes']);
+var UNKNOWN_VALUES={'':1,'unknown':1,'n/a':1,'none':1,'-':1};
+function known(v){return typeof v==='string'&&!UNKNOWN_VALUES[v.trim().toLowerCase()];}
+/* Show only a label like "IMEI" and the last 4 characters of a serial, IMEI or MAC. */
+function maskId(v){
+  if(!known(v))return '';
+  var raw=v.trim();
+  var label=/^imei/i.test(raw)?'IMEI ':'';
+  var tail=raw.replace(/^imei[:\s]*/i,'').replace(/[^A-Za-z0-9]/g,'').slice(-4);
+  return tail?label+'••••'+tail:'';
+}
+(function(){var tr=$('thead');['photo','id'].concat(TABLE_COLS.slice(1)).forEach(function(c){var th=document.createElement('th');th.textContent=c.replace(/_/g,' ');tr.appendChild(th);});})();
 var loadTimer=null;
 async function loadItems(){
   try{
@@ -428,13 +444,25 @@ async function loadItems(){
     var tb=$('tbody');tb.textContent='';
     (r.items||[]).forEach(function(i){
       var tr=document.createElement('tr');
-      var td0=document.createElement('td');
-      if(i.photo_url){var a=document.createElement('a');a.href=i.photo_url;a.target='_blank';a.rel='noopener';a.textContent='photo';td0.appendChild(a);}
+      var td0=document.createElement('td');td0.className='thumb-cell';
+      var src=i.photo_url||i.stock_photo_url;
+      if(src){
+        var a=document.createElement('a');a.href=src;a.target='_blank';a.rel='noopener';
+        var img=document.createElement('img');img.src=src;img.alt=(i.name||'item')+(i.photo_url?' photo':' product photo');img.width=44;img.height=44;img.className='thumb';img.loading='lazy';
+        a.appendChild(img);td0.appendChild(a);
+      }
+      if(!known(i.photo_path)){var pill=document.createElement('span');pill.className='pill need';pill.textContent='Image needed';td0.appendChild(pill);}
       tr.appendChild(td0);
-      COLS.forEach(function(c){var td=document.createElement('td');td.textContent=i[c]||'';tr.appendChild(td);});
+      TABLE_COLS.forEach(function(c){
+        var td=document.createElement('td');
+        var v=c==='serial'?maskId(i[c]):(i[c]||'');
+        td.textContent=v;
+        if(c==='verbal_notes'||c==='notes'){td.className='wrap';}
+        tr.appendChild(td);
+      });
       tb.appendChild(tr);
     });
-    if(!r.items||!r.items.length){var tr2=document.createElement('tr');var td=document.createElement('td');td.colSpan=COLS.length+1;td.textContent='No items yet.';td.className='muted';tr2.appendChild(td);tb.appendChild(tr2);}
+    if(!r.items||!r.items.length){var tr2=document.createElement('tr');var td=document.createElement('td');td.colSpan=TABLE_COLS.length+1;td.textContent='No items yet.';td.className='muted';tr2.appendChild(td);tb.appendChild(tr2);}
   }catch(e){
     if(e.signin){$('signin').style.display='block';$('app').style.display='none';}
     else if(e.status===403){$('app').style.display='none';$('signin').style.display='block';$('signin').querySelector('p').textContent='Home Lab is for parents only.';}
