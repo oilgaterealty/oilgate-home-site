@@ -66,6 +66,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
       <button id="recal" title="Clear the surface first">Reset empty surface</button>
       <button id="manual">Capture now</button>
       <button id="pause">Pause</button>
+      <select id="cam" title="Camera" hidden></select>
       <span>change</span><div class="meter"><i id="meter"></i></div>
     </div>
     <p id="msg" class="err"></p>
@@ -75,7 +76,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     <div class="list" id="list"></div>
     <details>
       <summary>Cloud upload settings</summary>
-      <p>Leave blank to keep captures on this laptop only. When filled, each capture uploads to the inventory store and lands in the review queue.</p>
+      <p>Leave blank to keep captures on this device only. When filled, each capture uploads to the inventory store and lands in the review queue.</p>
       <input id="sbUrl" placeholder="Project URL (https://xxxx.supabase.co)">
       <input id="sbKey" placeholder="Publishable key (station-only, insert-only)">
       <button id="saveCfg">Save</button>
@@ -139,7 +140,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     c.toBlob(async function(blob){
       var rec={id:(crypto.randomUUID?crypto.randomUUID():String(Date.now())),mode:mode,at:new Date().toISOString(),blob:blob,sent:false};
       await put(rec);n++;countEl.textContent=n;render(rec);
-      try{if(await upload(rec)){rec.sent=true;await put(rec);mark(rec);}}catch(e){msg.textContent='Saved on this laptop; upload failed: '+e.message;}
+      try{if(await upload(rec)){rec.sent=true;await put(rec);mark(rec);}}catch(e){msg.textContent='Saved on this device; upload failed: '+e.message;}
     },'image/jpeg',0.92);
   }
 
@@ -148,7 +149,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     var img=document.createElement('img');img.src=URL.createObjectURL(rec.blob);img.alt='capture';
     var box=document.createElement('div');
     var t=document.createElement('small');t.textContent=new Date(rec.at).toLocaleTimeString()+' · '+rec.mode+' ';
-    var p=document.createElement('span');p.className='pill local';p.textContent='on laptop';t.appendChild(p);
+    var p=document.createElement('span');p.className='pill local';p.textContent='on device';t.appendChild(p);
     var hint=document.createElement('input');hint.placeholder='Optional hint (e.g. "Dell XPS 13 charger")';
     hint.onchange=function(){rec.hint=hint.value;put(rec);};
     box.appendChild(t);box.appendChild(hint);row.appendChild(img);row.appendChild(box);
@@ -192,8 +193,42 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   };
 
   openDb().then(function(d){db=d;}).catch(function(){msg.textContent='Local storage unavailable; captures stay in memory only.';});
-  navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}},audio:false})
-    .then(function(s){video.srcObject=s;requestAnimationFrame(tick);})
+  // Phone-friendly camera: pick a lens, keep the screen awake, recover after the tab sleeps.
+  var camSel=document.getElementById('cam'),looping=false,wake=null;
+  function keepAwake(){
+    if(!('wakeLock' in navigator)){msg.textContent=msg.textContent||'This browser cannot keep the screen on; set the screen timeout to Never.';return;}
+    navigator.wakeLock.request('screen').then(function(w){wake=w;}).catch(function(){});
+  }
+  function startCam(id){
+    var old=video.srcObject;if(old)old.getTracks().forEach(function(t){t.stop();});
+    var v={width:{ideal:1920},height:{ideal:1080}};
+    if(id)v.deviceId={exact:id};else v.facingMode='environment';
+    return navigator.mediaDevices.getUserMedia({video:v,audio:false}).then(function(s){
+      video.srcObject=s;var tr=s.getVideoTracks()[0];
+      try{var cp=tr.getCapabilities?tr.getCapabilities():{};
+        if(cp.focusMode&&cp.focusMode.indexOf('continuous')>=0)tr.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(function(){});
+      }catch(e){}
+      var cur=tr.getSettings?tr.getSettings().deviceId:'';
+      if(id||cur)try{localStorage.setItem('me-cam',id||cur);}catch(e){}
+      warm=0;base=null;prev=null;state="empty";
+      if(!looping){looping=true;requestAnimationFrame(tick);}
+      return navigator.mediaDevices.enumerateDevices().then(function(ds){
+        var cams=ds.filter(function(d){return d.kind==='videoinput';});
+        camSel.innerHTML='';cams.forEach(function(d,i){var o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||('Camera '+(i+1));camSel.appendChild(o);});
+        camSel.value=id||cur||'';camSel.hidden=cams.length<2;
+      });
+    });
+  }
+  camSel.onchange=function(){startCam(camSel.value).catch(function(e){msg.textContent='Could not switch camera: '+e.message;});};
+  document.addEventListener('visibilitychange',function(){
+    if(document.visibilityState!=='visible')return;
+    keepAwake();
+    var s=video.srcObject,t=s&&s.getVideoTracks()[0];
+    if(!t||t.readyState==='ended')startCam(camSel.value||null).catch(function(){});
+  });
+  var savedCam='';try{savedCam=localStorage.getItem('me-cam')||'';}catch(e){}
+  startCam(savedCam||null).catch(function(){return savedCam?startCam(null):Promise.reject(arguments[0]);})
+    .then(keepAwake)
     .catch(function(e){badge.textContent='No camera';msg.textContent='Camera blocked or missing: '+e.message;});
   window.__ME={get state(){return state;},get count(){return n;}};
 })();
