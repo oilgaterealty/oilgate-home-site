@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mansion Eyes Station</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--text:#e6edf3;--muted:#8b949e;--ok:#3fb950;--warn:#d29922;--hot:#58a6ff;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:18px;margin:0 12px 0 0;letter-spacing:.5px}
+.modes{display:flex;gap:6px;flex-wrap:wrap}
+.modes button{background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font:inherit;cursor:pointer}
+.modes button.on{color:var(--text);border-color:var(--hot);background:#1f2a3a}
+.modes button:disabled{opacity:.45;cursor:not-allowed}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16px}
+@media (max-width:900px){main{grid-template-columns:1fr}}
+.stage{position:relative;background:#000;border-radius:12px;overflow:hidden;border:3px solid var(--line);transition:border-color .2s}
+.stage[data-state=empty]{border-color:var(--line)}
+.stage[data-state=moving]{border-color:var(--warn)}
+.stage[data-state=still]{border-color:var(--hot)}
+.stage[data-state=captured]{border-color:var(--ok)}
+video{display:block;width:100%;height:auto}
+.badge{position:absolute;left:12px;top:12px;background:rgba(0,0,0,.65);padding:6px 12px;border-radius:999px;font-weight:600}
+.flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .35s}
+.flash.go{opacity:.6;transition:none}
+.bar{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center}
+.bar button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer}
+.bar .meter{flex:1;min-width:120px;height:8px;background:var(--panel);border-radius:4px;overflow:hidden}
+.bar .meter i{display:block;height:100%;width:0;background:var(--hot)}
+aside{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-height:0}
+aside h2{font-size:14px;margin:0;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+.list{display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:70vh}
+.cap{display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:6px}
+.cap img{width:72px;height:54px;object-fit:cover;border-radius:4px}
+.cap small{color:var(--muted);display:block}
+.cap input{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 6px;font:inherit}
+.pill{font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line)}
+.pill.sent{color:var(--ok);border-color:var(--ok)}
+.pill.local{color:var(--warn);border-color:var(--warn)}
+details{color:var(--muted)}
+details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px}
+.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+  <h1>MANSION EYES</h1>
+  <div class="modes" id="modes">
+    <button data-mode="electronics" class="on">Electronics</button>
+    <button data-mode="documents" disabled title="Phase 2">Documents</button>
+    <button data-mode="artwork" disabled title="Phase 3">Kids' art</button>
+    <button data-mode="photos" disabled title="Phase 3">Photos</button>
+    <button data-mode="kitchen" disabled title="Phase 4">Kitchen</button>
+  </div>
+</header>
+<main>
+  <section>
+    <div class="stage" id="stage" data-state="empty">
+      <video id="video" autoplay playsinline muted></video>
+      <div class="badge" id="badge">Starting camera…</div>
+      <div class="flash" id="flash"></div>
+    </div>
+    <div class="bar">
+      <button id="recal" title="Clear the surface first">Reset empty surface</button>
+      <button id="manual">Capture now</button>
+      <button id="pause">Pause</button>
+      <span>change</span><div class="meter"><i id="meter"></i></div>
+    </div>
+    <p id="msg" class="err"></p>
+  </section>
+  <aside>
+    <h2>Captured this session <span id="count">0</span></h2>
+    <div class="list" id="list"></div>
+    <details>
+      <summary>Cloud upload settings</summary>
+      <p>Leave blank to keep captures on this laptop only. When filled, each capture uploads to the inventory store and lands in the review queue.</p>
+      <input id="sbUrl" placeholder="Project URL (https://xxxx.supabase.co)">
+      <input id="sbKey" placeholder="Publishable key (station-only, insert-only)">
+      <button id="saveCfg">Save</button>
+    </details>
+  </aside>
+</main>
+<script>
+(function(){
+  // ---- tunables (small grayscale grid; values are mean abs diff 0..255) ----
+  var W=64,H=48;
+  var CHANGE_ON=14;     // scene differs from empty surface
+  var CHANGE_OFF=7;     // scene back to empty surface
+  var STILL_MAX=2.5;    // frame-to-frame motion counted as still
+  var STILL_MS=1200;    // hold still this long before capture
+  var EMPTY_ADAPT=0.02; // slow light-drift learning while empty
+
+  var video=document.getElementById('video'),stage=document.getElementById('stage'),
+      badge=document.getElementById('badge'),meter=document.getElementById('meter'),
+      flash=document.getElementById('flash'),msg=document.getElementById('msg'),
+      list=document.getElementById('list'),countEl=document.getElementById('count');
+  var small=document.createElement('canvas');small.width=W;small.height=H;
+  var sctx=small.getContext('2d',{willReadFrequently:true});
+  var warm=0,base=null,prev=null,state='empty',stillSince=0,paused=false,mode='electronics',n=0,db=null;
+
+  function gray(){
+    sctx.drawImage(video,0,0,W,H);
+    var d=sctx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
+    for(var i=0,j=0;i<d.length;i+=4,j++)g[j]=d[i]*.299+d[i+1]*.587+d[i+2]*.114;
+    return g;
+  }
+  function diff(a,b){var s=0;for(var i=0;i<a.length;i++)s+=Math.abs(a[i]-b[i]);return s/a.length;}
+  function setState(s,label){state=s;stage.setAttribute('data-state',s);badge.textContent=label;}
+
+  // ---- local queue (IndexedDB) so nothing is lost if upload is off/offline ----
+  function openDb(){return new Promise(function(res,rej){
+    var r=indexedDB.open('mansion-eyes',1);
+    r.onupgradeneeded=function(){r.result.createObjectStore('captures',{keyPath:'id'});};
+    r.onsuccess=function(){res(r.result);};r.onerror=function(){rej(r.error);};
+  });}
+  function put(rec){return new Promise(function(res){
+    if(!db)return res();var t=db.transaction('captures','readwrite');t.objectStore('captures').put(rec);t.oncomplete=res;t.onerror=res;
+  });}
+
+  function cfg(){try{return JSON.parse(localStorage.getItem('me-cfg')||'{}');}catch(e){return {};}}
+  async function upload(rec){
+    var c=cfg();if(!c.url||!c.key)return false;
+    var path=rec.mode+'/'+rec.id+'.jpg';
+    var h={apikey:c.key,Authorization:'Bearer '+c.key};
+    var up=await fetch(c.url+'/storage/v1/object/captures/'+path,{method:'POST',headers:Object.assign({'Content-Type':'image/jpeg'},h),body:rec.blob});
+    if(!up.ok)throw new Error('photo upload '+up.status);
+    var ins=await fetch(c.url+'/rest/v1/captures',{method:'POST',headers:Object.assign({'Content-Type':'application/json',Prefer:'return=minimal'},h),
+      body:JSON.stringify({id:rec.id,mode:rec.mode,station:c.station||'station-1',photo_path:path,hint:rec.hint||null,captured_at:rec.at})});
+    if(!ins.ok)throw new Error('row insert '+ins.status);
+    return true;
+  }
+
+  function capture(){
+    var c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;
+    c.getContext('2d').drawImage(video,0,0);
+    flash.classList.add('go');setTimeout(function(){flash.classList.remove('go');},60);
+    c.toBlob(async function(blob){
+      var rec={id:(crypto.randomUUID?crypto.randomUUID():String(Date.now())),mode:mode,at:new Date().toISOString(),blob:blob,sent:false};
+      await put(rec);n++;countEl.textContent=n;render(rec);
+      try{if(await upload(rec)){rec.sent=true;await put(rec);mark(rec);}}catch(e){msg.textContent='Saved on this laptop; upload failed: '+e.message;}
+    },'image/jpeg',0.92);
+  }
+
+  function render(rec){
+    var row=document.createElement('div');row.className='cap';row.id='r-'+rec.id;
+    var img=document.createElement('img');img.src=URL.createObjectURL(rec.blob);img.alt='capture';
+    var box=document.createElement('div');
+    var t=document.createElement('small');t.textContent=new Date(rec.at).toLocaleTimeString()+' · '+rec.mode+' ';
+    var p=document.createElement('span');p.className='pill local';p.textContent='on laptop';t.appendChild(p);
+    var hint=document.createElement('input');hint.placeholder='Optional hint (e.g. "Dell XPS 13 charger")';
+    hint.onchange=function(){rec.hint=hint.value;put(rec);};
+    box.appendChild(t);box.appendChild(hint);row.appendChild(img);row.appendChild(box);
+    list.insertBefore(row,list.firstChild);
+  }
+  function mark(rec){var p=document.querySelector('#r-'+CSS.escape(rec.id)+' .pill');if(p){p.className='pill sent';p.textContent='uploaded';}}
+
+  function tick(now){
+    requestAnimationFrame(tick);
+    if(paused||!video.videoWidth)return;
+    if(warm<20){warm++;return;} // let exposure settle before learning the empty surface
+    var g=gray();
+    if(!base){base=g;prev=g;setState('empty','Ready · place an item');return;}
+    var fromBase=diff(g,base),motion=diff(g,prev);prev=g;
+    meter.style.width=Math.min(100,fromBase*3)+'%';
+    if(state==='empty'){
+      if(fromBase>CHANGE_ON){setState('moving','Item detected…');stillSince=0;}
+      else{for(var i=0;i<g.length;i++)base[i]+= (g[i]-base[i])*EMPTY_ADAPT;}
+    }else if(state==='moving'||state==='still'){
+      if(fromBase<CHANGE_OFF){setState('empty','Ready · place an item');return;}
+      if(motion<STILL_MAX){
+        if(!stillSince){stillSince=now;setState('still','Hold still…');}
+        else if(now-stillSince>STILL_MS){capture();setState('captured','Captured · remove or flip the item');}
+      }else{stillSince=0;if(state!=='moving')setState('moving','Item detected…');}
+    }else if(state==='captured'){
+      // next capture only after the surface is cleared, or the item changes a lot (flipped / next side)
+      if(fromBase<CHANGE_OFF)setState('empty','Ready · place an item');
+    }
+  }
+
+  document.getElementById('recal').onclick=function(){base=null;warm=0;};
+  document.getElementById('manual').onclick=function(){if(video.videoWidth)capture();};
+  document.getElementById('pause').onclick=function(e){paused=!paused;e.target.textContent=paused?'Resume':'Pause';badge.textContent=paused?'Paused':badge.textContent;};
+  document.getElementById('modes').onclick=function(e){var b=e.target.closest('button');if(!b||b.disabled)return;
+    mode=b.dataset.mode;[].forEach.call(this.children,function(x){x.classList.toggle('on',x===b);});};
+  var c0=cfg();document.getElementById('sbUrl').value=c0.url||'';document.getElementById('sbKey').value=c0.key||'';
+  document.getElementById('saveCfg').onclick=function(){
+    var u=document.getElementById('sbUrl').value.trim().replace(/\/+$/,''),k=document.getElementById('sbKey').value.trim();
+    if(u&&!/^https:\/\//.test(u)){msg.textContent='Project URL must start with https://';return;}
+    localStorage.setItem('me-cfg',JSON.stringify({url:u,key:k,station:c0.station||'station-1'}));msg.textContent='';
+  };
+
+  openDb().then(function(d){db=d;}).catch(function(){msg.textContent='Local storage unavailable; captures stay in memory only.';});
+  navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}},audio:false})
+    .then(function(s){video.srcObject=s;requestAnimationFrame(tick);})
+    .catch(function(e){badge.textContent='No camera';msg.textContent='Camera blocked or missing: '+e.message;});
+  window.__ME={get state(){return state;},get count(){return n;}};
+})();
+</script>
+</body>
+</html>
