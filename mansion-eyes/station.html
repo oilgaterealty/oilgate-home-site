@@ -42,6 +42,10 @@ aside h2{font-size:14px;margin:0;color:var(--muted);text-transform:uppercase;let
 details{color:var(--muted)}
 details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px}
 .err{color:var(--bad)}
+.up{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.up button{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit;cursor:pointer}
+.note{color:var(--muted);font-size:13px;margin:0}
+.note a{color:var(--hot)}
 </style>
 </head>
 <body>
@@ -74,15 +78,14 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   <aside>
     <h2>Captured this session <span id="count">0</span></h2>
     <div class="list" id="list"></div>
-    <details>
-      <summary>Cloud upload settings</summary>
-      <p>Leave blank to keep captures on this device only. When filled, each capture uploads to the inventory store and lands in the review queue.</p>
-      <input id="sbUrl" placeholder="Project URL (https://xxxx.supabase.co)">
-      <input id="sbKey" placeholder="Publishable key (station-only, insert-only)">
-      <button id="saveCfg">Save</button>
-    </details>
+    <div class="up">
+      <span class="pill local" id="upState">Checking sign-in…</span>
+      <button id="retry" hidden>Send unsent (<span id="unsent">0</span>)</button>
+    </div>
+    <p class="note">Every capture is kept on this device first, then sent to the Home Lab review queue when this browser is signed in to Oilgate Home. <a href="/" target="_blank" rel="noopener">Sign in</a></p>
   </aside>
 </main>
+<script src="vendor/supabase-2.120.0.js"></script>
 <script>
 (function(){
   // ---- tunables (small grayscale grid; values are mean abs diff 0..255) ----
@@ -120,18 +123,54 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     if(!db)return res();var t=db.transaction('captures','readwrite');t.objectStore('captures').put(rec);t.oncomplete=res;t.onerror=res;
   });}
 
-  function cfg(){try{return JSON.parse(localStorage.getItem('me-cfg')||'{}');}catch(e){return {};}}
+  function all(){return new Promise(function(res){
+    if(!db)return res([]);var out=[],r=db.transaction('captures').objectStore('captures').openCursor();
+    r.onsuccess=function(){var c=r.result;if(c){out.push(c.value);c.continue();}else res(out);};r.onerror=function(){res(out);};
+  });}
+
+  // ---- upload: signed-in parent session (same browser storage as Oilgate Home) ----
+  var SUPABASE_URL='https://qapbcjvcslablonfpuyd.supabase.co';
+  var ANON_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFhcGJjanZjc2xhYmxvbmZwdXlkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNTAyNDIsImV4cCI6MjExMTcyNjI0Mn0.JStGdcXfiqTfa0hmxblTsRut-oS5k_9g8gCl8SxKAYc';
+  var STATION=new URLSearchParams(location.search).get('station')||'station-1';
+  var sb=window.supabase?window.supabase.createClient(SUPABASE_URL,ANON_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}}):null;
+  var householdId=null,upEl=document.getElementById('upState'),retryBtn=document.getElementById('retry'),unsentEl=document.getElementById('unsent');
+  function upState(text,kind){upEl.textContent=text;upEl.className='pill '+kind;}
+  async function household(){
+    if(householdId)return householdId;
+    if(!sb)throw new Error('upload library missing');
+    var s=await sb.auth.getSession();if(!s.data||!s.data.session)throw Object.assign(new Error('not signed in'),{signin:true});
+    var r=await sb.rpc('home_my_access');
+    if(r.error||!r.data||r.data.role!=='parent'||!r.data.household_id)throw Object.assign(new Error('this account cannot upload'),{signin:true});
+    householdId=r.data.household_id;return householdId;
+  }
   async function upload(rec){
-    var c=cfg();if(!c.url||!c.key)return false;
-    var path=rec.mode+'/'+rec.id+'.jpg';
-    var h={apikey:c.key,Authorization:'Bearer '+c.key};
-    var up=await fetch(c.url+'/storage/v1/object/captures/'+path,{method:'POST',headers:Object.assign({'Content-Type':'image/jpeg'},h),body:rec.blob});
-    if(!up.ok)throw new Error('photo upload '+up.status);
-    var ins=await fetch(c.url+'/rest/v1/captures',{method:'POST',headers:Object.assign({'Content-Type':'application/json',Prefer:'return=minimal'},h),
-      body:JSON.stringify({id:rec.id,mode:rec.mode,station:c.station||'station-1',photo_path:path,hint:rec.hint||null,captured_at:rec.at})});
-    if(!ins.ok)throw new Error('row insert '+ins.status);
+    var hh=await household();
+    var path=hh+'/captures/'+rec.id+'.jpg';
+    var up=await sb.storage.from('homelab-photos').upload(path,rec.blob,{contentType:'image/jpeg',upsert:false});
+    if(up.error&&!/exists|Duplicate/i.test(up.error.message))throw new Error('photo upload: '+up.error.message);
+    var ins=await sb.from('homelab_captures').upsert({id:rec.id,household_id:hh,station:STATION,mode:rec.mode,photo_path:path,hint:rec.hint||null,captured_at:rec.at},{onConflict:'id',ignoreDuplicates:true});
+    if(ins.error)throw new Error('queue: '+ins.error.message);
     return true;
   }
+  var flushing=false;
+  async function flush(){
+    if(flushing)return;flushing=true;
+    try{
+      var pend=(await all()).filter(function(r){return !r.sent;});
+      unsentEl.textContent=pend.length;retryBtn.hidden=!pend.length;
+      try{await household();}catch(e){upState(e.signin?'Not signed in · saving on device':'Upload off: '+e.message,'local');return;}
+      upState('Signed in · sending to review queue','sent');
+      for(var i=0;i<pend.length;i++){
+        var rec=pend[i];if(rec.hint===undefined){var inp=document.querySelector('#r-'+CSS.escape(rec.id)+' input');if(inp)rec.hint=inp.value;}
+        try{await upload(rec);rec.sent=true;await put(rec);mark(rec);}catch(e){msg.textContent='Saved on this device; upload failed: '+e.message;break;}
+      }
+      var left=(await all()).filter(function(r){return !r.sent;}).length;
+      unsentEl.textContent=left;retryBtn.hidden=!left;if(!left)msg.textContent='';
+    }finally{flushing=false;}
+  }
+  retryBtn.onclick=function(){flush();};
+  setInterval(flush,60000);
+  window.addEventListener('online',flush);
 
   function capture(){
     var c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;
@@ -140,7 +179,8 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     c.toBlob(async function(blob){
       var rec={id:(crypto.randomUUID?crypto.randomUUID():String(Date.now())),mode:mode,at:new Date().toISOString(),blob:blob,sent:false};
       await put(rec);n++;countEl.textContent=n;render(rec);
-      try{if(await upload(rec)){rec.sent=true;await put(rec);mark(rec);}}catch(e){msg.textContent='Saved on this device; upload failed: '+e.message;}
+      // give the hint box a few seconds, then send everything unsent
+      setTimeout(flush,4000);
     },'image/jpeg',0.92);
   }
 
@@ -185,14 +225,8 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   document.getElementById('pause').onclick=function(e){paused=!paused;e.target.textContent=paused?'Resume':'Pause';badge.textContent=paused?'Paused':badge.textContent;};
   document.getElementById('modes').onclick=function(e){var b=e.target.closest('button');if(!b||b.disabled)return;
     mode=b.dataset.mode;[].forEach.call(this.children,function(x){x.classList.toggle('on',x===b);});};
-  var c0=cfg();document.getElementById('sbUrl').value=c0.url||'';document.getElementById('sbKey').value=c0.key||'';
-  document.getElementById('saveCfg').onclick=function(){
-    var u=document.getElementById('sbUrl').value.trim().replace(/\/+$/,''),k=document.getElementById('sbKey').value.trim();
-    if(u&&!/^https:\/\//.test(u)){msg.textContent='Project URL must start with https://';return;}
-    localStorage.setItem('me-cfg',JSON.stringify({url:u,key:k,station:c0.station||'station-1'}));msg.textContent='';
-  };
 
-  openDb().then(function(d){db=d;}).catch(function(){msg.textContent='Local storage unavailable; captures stay in memory only.';});
+  openDb().then(function(d){db=d;flush();}).catch(function(){msg.textContent='Local storage unavailable; captures stay in memory only.';});
   // Phone-friendly camera: pick a lens, keep the screen awake, recover after the tab sleeps.
   var camSel=document.getElementById('cam'),looping=false,wake=null;
   function keepAwake(){
@@ -230,7 +264,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   startCam(savedCam||null).catch(function(){return savedCam?startCam(null):Promise.reject(arguments[0]);})
     .then(keepAwake)
     .catch(function(e){badge.textContent='No camera';msg.textContent='Camera blocked or missing: '+e.message;});
-  window.__ME={get state(){return state;},get count(){return n;}};
+  window.__ME={get state(){return state;},get count(){return n;},flush:flush};
 })();
 </script>
 </body>
