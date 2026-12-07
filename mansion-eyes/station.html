@@ -21,6 +21,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16p
 .stage[data-state=moving]{border-color:var(--warn)}
 .stage[data-state=still]{border-color:var(--hot)}
 .stage[data-state=captured]{border-color:var(--ok)}
+.stage[data-state=capturing]{border-color:var(--hot)}
 video{display:block;width:100%;height:auto}
 .badge{position:absolute;left:12px;top:12px;background:rgba(0,0,0,.65);padding:6px 12px;border-radius:999px;font-weight:600}
 .flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .35s}
@@ -91,6 +92,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
       <button id="recal" title="Clear the surface first">Reset empty surface</button>
       <button id="manual">Capture now</button>
       <button id="pause">Pause</button>
+      <button id="sound" hidden>Turn on sound</button>
       <select id="cam" title="Camera" hidden></select>
       <span>change</span><div class="meter"><i id="meter"></i></div>
     </div>
@@ -221,28 +223,60 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     }catch(e){return Promise.resolve();}
   }
   function refocus(){var t=track();try{var cp=t&&t.getCapabilities?t.getCapabilities():{};if(cp.focusMode&&cp.focusMode.indexOf('continuous')>=0)t.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(function(){});}catch(e){}}
-  var shooting=false;
-  function capture(){
-    if(shooting||!STATION)return;shooting=true;
-    var box=itemBox();
-    focusOn(box).then(function(){shoot(box);}).catch(function(){}).then(function(){shooting=false;refocus();});
+  // crop rectangle (source pixels) around the item, at least a quarter of the frame
+  function region(box,fw,fh){
+    if(!box)return [0,0,fw,fh];
+    var sw=Math.min(fw,Math.max(box.w*fw,fw*.25)),sh=Math.min(fh,Math.max(box.h*fh,fh*.25));
+    var sx=Math.min(Math.max(0,(box.x+box.w/2)*fw-sw/2),fw-sw),sy=Math.min(Math.max(0,(box.y+box.h/2)*fh-sh/2),fh-sh);
+    return [Math.round(sx),Math.round(sy),Math.round(sw),Math.round(sh)];
   }
-  function shoot(box){
-    var vw=video.videoWidth,vh=video.videoHeight,sx=0,sy=0,sw=vw,sh=vh;
-    if(box){
-      sw=Math.max(Math.round(box.w*vw),Math.min(vw,480));sh=Math.max(Math.round(box.h*vh),Math.min(vh,360));
-      sx=Math.round((box.x+box.w/2)*vw-sw/2);sy=Math.round((box.y+box.h/2)*vh-sh/2);
-      sx=Math.min(Math.max(0,sx),vw-sw);sy=Math.min(Math.max(0,sy),vh-sh);
-    }
-    var c=document.createElement('canvas');c.width=sw;c.height=sh;
-    c.getContext('2d').drawImage(video,sx,sy,sw,sh,0,0,sw,sh);
+  // full-resolution still from the camera sensor, mapped to the video's field of view
+  var photoBroken=false;
+  function photoCanvas(box){
+    var t=track();
+    if(photoBroken||!t||typeof ImageCapture==='undefined')return Promise.reject(new Error('no still camera'));
+    var ic=new ImageCapture(t);
+    return Promise.race([ic.takePhoto(),new Promise(function(_,rej){setTimeout(function(){rej(new Error('still timed out'));},5000);})])
+      .then(function(b){return createImageBitmap(b);}).then(function(bm){
+        var va=video.videoWidth/video.videoHeight,pa=bm.width/bm.height,ox=0,oy=0,fw=bm.width,fh=bm.height;
+        if(pa<va){fh=bm.width/va;oy=(bm.height-fh)/2;}else if(pa>va){fw=bm.height*va;ox=(bm.width-fw)/2;}
+        var r=region(box,fw,fh),c=document.createElement('canvas');c.width=r[2];c.height=r[3];
+        c.getContext('2d').drawImage(bm,ox+r[0],oy+r[1],r[2],r[3],0,0,r[2],r[3]);if(bm.close)bm.close();return c;
+      }).catch(function(e){photoBroken=true;throw e;});
+  }
+  // fallback: sharpest of four video frames
+  function sharpness(src,r){var w=Math.min(400,r[2]),h=Math.max(3,Math.round(r[3]*w/r[2])),c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d',{willReadFrequently:true});x.drawImage(src,r[0],r[1],r[2],r[3],0,0,w,h);
+    var d=x.getImageData(0,0,w,h).data,s=0,s2=0,n=0;for(var y=1;y<h-1;y++)for(var i=1;i<w-1;i++){var p=(y*w+i)*4+1,l=4*d[p]-d[p-4]-d[p+4]-d[p-w*4]-d[p+w*4];s+=l;s2+=l*l;n++;}var m=s/n;return s2/n-m*m;}
+  function videoBest(box){
+    var r=region(box,video.videoWidth,video.videoHeight),best=null,bestS=-1,k=0;
+    return new Promise(function(res){(function grab(){var s=sharpness(video,r);if(s>bestS){bestS=s;var c=document.createElement('canvas');c.width=r[2];c.height=r[3];c.getContext('2d').drawImage(video,r[0],r[1],r[2],r[3],0,0,r[2],r[3]);best=c;}if(++k<4)setTimeout(grab,180);else res(best);})();});
+  }
+  // ---- sound: beep when a photo is saved (a browser needs one tap before it can play sound) ----
+  var actx=null,soundOk=false,soundEl=document.getElementById('sound');
+  function audio(){try{if(!actx)actx=new (window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume().then(function(){soundOk=true;soundEl.hidden=true;}).catch(function(){});soundOk=actx.state==='running';}catch(e){}return actx;}
+  ['pointerdown','touchstart','keydown'].forEach(function(ev){window.addEventListener(ev,function(){audio();},{passive:true});});
+  soundEl.onclick=function(){audio();setTimeout(function(){beep([660]);soundEl.hidden=soundOk;},150);};
+  setTimeout(function(){audio();soundEl.hidden=soundOk;},1500);
+  function beep(fs){var a=actx;if(!a||a.state!=='running')return;var t=a.currentTime+.02;fs.forEach(function(f,i){var o=a.createOscillator(),g=a.createGain(),s=t+i*.16;o.type='sine';o.frequency.value=f;g.gain.setValueAtTime(.0001,s);g.gain.exponentialRampToValueAtTime(.6,s+.02);g.gain.exponentialRampToValueAtTime(.0001,s+.14);o.connect(g);g.connect(a.destination);o.start(s);o.stop(s+.16);});}
+  // ---- signature to tell a flipped or swapped item from the same one ----
+  var SW=128,SH=96,sigC=document.createElement('canvas');sigC.width=SW;sigC.height=SH;var sigX=sigC.getContext('2d',{willReadFrequently:true});
+  function signature(){sigX.drawImage(video,0,0,SW,SH);var d=sigX.getImageData(0,0,SW,SH).data,g=new Float32Array(SW*SH);for(var i=0,j=0;i<d.length;i+=4,j++)g[j]=d[i]*.299+d[i+1]*.587+d[i+2]*.114;return g;}
+  var lastSig=null,SAME_MAX=4,shooting=false;
+  function capture(again){
+    if(shooting||!STATION||!video.videoWidth)return;shooting=true;
+    var box=itemBox();setState('capturing','Scanning\u2026');
+    focusOn(box).then(function(){return photoCanvas(box).catch(function(){return videoBest(box);});})
+      .then(function(c){lastSig=signature();return save(c,again);})
+      .catch(function(e){msg.textContent='Capture failed: '+(e&&e.message);})
+      .then(function(){shooting=false;prev=null;stillSince=0;refocus();setState('captured','Got it \u00b7 flip it or swap it');});
+  }
+  function save(c,again){
     flash.classList.add('go');setTimeout(function(){flash.classList.remove('go');},60);
-    c.toBlob(async function(blob){
+    return new Promise(function(res){c.toBlob(async function(blob){
       var rec={id:(crypto.randomUUID?crypto.randomUUID():String(Date.now())),mode:mode,at:new Date().toISOString(),blob:blob,sent:false};
-      await put(rec);n++;countEl.textContent=n;render(rec);
-      // give the hint box a few seconds, then send everything unsent
-      setTimeout(flush,4000);
-    },'image/jpeg',0.92);
+      await put(rec);n++;countEl.textContent=n;render(rec);beep(again?[880,1320,1320]:[880,1320]);
+      setTimeout(flush,4000);res();
+    },'image/jpeg',0.92);});
   }
 
   function render(rec){
@@ -258,26 +292,29 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   }
   function mark(rec){var p=document.querySelector('#r-'+CSS.escape(rec.id)+' .pill');if(p){p.className='pill sent';p.textContent='uploaded';}}
 
+  var SETTLE_MS=900,lastT=0;
   function tick(now){
     requestAnimationFrame(tick);
-    if(paused||!video.videoWidth)return;
-    if(warm<20){warm++;return;} // let exposure settle before learning the empty surface
+    if(paused||shooting||!video.videoWidth)return;
+    if(now-lastT<120)return;lastT=now; // ~8 checks a second keeps the phone cool
+    if(warm<10){warm++;return;} // let exposure settle before learning the empty surface
     var g=gray();
-    if(!base){base=g;prev=g;setState('empty','Ready · place an item');return;}
+    if(!base){base=g;prev=g;setState('empty','Ready \u00b7 place an item');return;}
+    if(!prev){prev=g;return;}
     var fromBase=diff(g,base),motion=diff(g,prev);prev=g;
     meter.style.width=Math.min(100,fromBase*3)+'%';
     if(state==='empty'){
-      if(fromBase>CHANGE_ON){setState('moving','Item detected…');stillSince=0;}
-      else{for(var i=0;i<g.length;i++)base[i]+= (g[i]-base[i])*EMPTY_ADAPT;}
-    }else if(state==='moving'||state==='still'){
-      if(fromBase<CHANGE_OFF){setState('empty','Ready · place an item');return;}
-      if(motion<STILL_MAX){
-        if(!stillSince){stillSince=now;setState('still','Hold still…');}
-        else if(now-stillSince>STILL_MS){capture();setState('captured','Captured · remove or flip the item');}
-      }else{stillSince=0;if(state!=='moving')setState('moving','Item detected…');}
-    }else if(state==='captured'){
-      // next capture only after the surface is cleared, or the item changes a lot (flipped / next side)
-      if(fromBase<CHANGE_OFF)setState('empty','Ready · place an item');
+      if(fromBase>CHANGE_ON){setState('moving','Item detected\u2026');stillSince=0;}
+      else{for(var i=0;i<g.length;i++)base[i]+=(g[i]-base[i])*EMPTY_ADAPT;}
+      return;
+    }
+    if(fromBase<CHANGE_OFF){lastSig=null;stillSince=0;setState('empty','Ready \u00b7 place an item');return;}
+    if(motion>=STILL_MAX){stillSince=0;if(state!=='moving')setState('moving',lastSig?'Item moving\u2026':'Item detected\u2026');return;}
+    if(state==='moving'||state==='still'){
+      if(!stillSince){stillSince=now;setState('still','Hold still\u2026');return;}
+      if(now-stillSince<(lastSig?SETTLE_MS:STILL_MS))return;
+      if(lastSig&&diff(signature(),lastSig)<SAME_MAX){setState('captured','Got it \u00b7 flip it or swap it');return;}
+      capture(!!lastSig); // first photo, or the item was flipped / swapped
     }
   }
 
@@ -304,7 +341,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   }
   function startCam(id){
     var old=video.srcObject;if(old)old.getTracks().forEach(function(t){t.stop();});
-    var v={width:{ideal:2560},height:{ideal:1440}};
+    var v={width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:15,max:20}};
     if(id)v.deviceId={exact:id};else v.facingMode='environment';
     return navigator.mediaDevices.getUserMedia({video:v,audio:false}).then(function(s){
       video.srcObject=s;var tr=s.getVideoTracks()[0];
