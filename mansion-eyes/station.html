@@ -46,9 +46,29 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
 .up button{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit;cursor:pointer}
 .note{color:var(--muted);font-size:13px;margin:0}
 .note a{color:var(--hot)}
+.gate{position:fixed;inset:0;z-index:9;background:rgba(13,17,23,.97);display:flex;align-items:center;justify-content:center;padding:16px}
+.gate[hidden]{display:none}
+.gate>div{max-width:440px;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px}
+.gate h2{margin:0 0 8px;font-size:20px}
+.gate p{color:var(--muted);margin:0 0 12px}
+.gate select,.gate button{display:block;width:100%;margin-top:10px;font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+.gate button.go{background:#1f2a3a;border-color:var(--hot)}
+.gate button:disabled{opacity:.45}
+.gate label{display:flex;gap:10px;align-items:flex-start;margin-top:12px}
+.gate label input{margin-top:4px;width:auto}
+.stn{margin-left:auto;font-size:13px;color:var(--muted)}
+.stn button{background:none;border:0;color:var(--hot);font:inherit;cursor:pointer;padding:0 0 0 6px}
 </style>
 </head>
 <body>
+<div class="gate" id="gate" hidden><div>
+  <h2>This device isn't a station</h2>
+  <p>Mansion Eyes only turns on the camera on a device you've set up as a capture station. Station 1 is the Galaxy S21 on the stand. Nothing is captured or sent from this device.</p>
+  <select id="gateStation" aria-label="Which station"><option value="station-1">Station 1 (Galaxy S21)</option><option value="station-2">Station 2 (Galaxy S8)</option></select>
+  <label><input type="checkbox" id="gateOk"> Yes, this device sits on the stand and should take photos.</label>
+  <button class="go" id="gateGo" disabled>Make this device a station</button>
+  <button id="gateNo">Not now, go to Oilgate Home</button>
+</div></div>
 <header>
   <h1>MANSION EYES</h1>
   <div class="modes" id="modes">
@@ -58,6 +78,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     <button data-mode="photos" disabled title="Phase 3">Photos</button>
     <button data-mode="kitchen" disabled title="Phase 4">Kitchen</button>
   </div>
+  <span class="stn" id="stn"></span>
 </header>
 <main>
   <section>
@@ -131,7 +152,9 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   // ---- upload: signed-in parent session (same browser storage as Oilgate Home) ----
   var SUPABASE_URL='https://qapbcjvcslablonfpuyd.supabase.co';
   var ANON_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFhcGJjanZjc2xhYmxvbmZwdXlkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNTAyNDIsImV4cCI6MjExMTcyNjI0Mn0.JStGdcXfiqTfa0hmxblTsRut-oS5k_9g8gCl8SxKAYc';
-  var STATION=new URLSearchParams(location.search).get('station')||'station-1';
+  var REG_KEY='me-station-reg',STATIONS={'station-1':'Station 1 (Galaxy S21)','station-2':'Station 2 (Galaxy S8)'};
+  function reg(){try{var r=JSON.parse(localStorage.getItem(REG_KEY)||'null');return r&&STATIONS[r.station]?r:null;}catch(e){return null;}}
+  var STATION=null; // set only after this device is registered as a station
   var sb=window.supabase?window.supabase.createClient(SUPABASE_URL,ANON_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}}):null;
   var householdId=null,upEl=document.getElementById('upState'),retryBtn=document.getElementById('retry'),unsentEl=document.getElementById('unsent');
   function upState(text,kind){upEl.textContent=text;upEl.className='pill '+kind;}
@@ -154,7 +177,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   }
   var flushing=false;
   async function flush(){
-    if(flushing)return;flushing=true;
+    if(flushing||!STATION)return;flushing=true;
     try{
       var pend=(await all()).filter(function(r){return !r.sent;});
       unsentEl.textContent=pend.length;retryBtn.hidden=!pend.length;
@@ -172,9 +195,47 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   setInterval(flush,60000);
   window.addEventListener('online',flush);
 
+  // ---- smart framing: find the item against the empty surface, focus on it, crop to it ----
+  function itemBox(){
+    if(!base||!video.videoWidth)return null;
+    var g=gray(),T=24,cols=new Array(W).fill(0),rows=new Array(H).fill(0),hits=0;
+    for(var y=0;y<H;y++)for(var x=0;x<W;x++)if(Math.abs(g[y*W+x]-base[y*W+x])>T){cols[x]++;rows[y]++;hits++;}
+    if(hits<8)return null;
+    function span(a){var s=-1,e=-1;for(var i=0;i<a.length;i++)if(a[i]>=2){if(s<0)s=i;e=i;}return s<0?null:[s,e+1];}
+    var cx=span(cols),cy=span(rows);if(!cx||!cy)return null;
+    var pw=Math.max(2,(cx[1]-cx[0])*.15),ph=Math.max(2,(cy[1]-cy[0])*.15);
+    var x0=Math.max(0,cx[0]-pw),x1=Math.min(W,cx[1]+pw),y0=Math.max(0,cy[0]-ph),y1=Math.min(H,cy[1]+ph);
+    if((x1-x0)*(y1-y0)>W*H*.8)return null;
+    return {x:x0/W,y:y0/H,w:(x1-x0)/W,h:(y1-y0)/H};
+  }
+  function track(){var s=video.srcObject;return s&&s.getVideoTracks?s.getVideoTracks()[0]:null;}
+  function focusOn(box){
+    var t=track();
+    if(!box||!t||!t.getCapabilities)return Promise.resolve();
+    try{
+      var cp=t.getCapabilities(),adv={};
+      if(cp.focusMode&&cp.focusMode.indexOf('single-shot')>=0)adv.focusMode='single-shot';
+      if('pointsOfInterest' in cp)adv.pointsOfInterest=[{x:box.x+box.w/2,y:box.y+box.h/2}];
+      if(!Object.keys(adv).length)return Promise.resolve();
+      return t.applyConstraints({advanced:[adv]}).then(function(){return new Promise(function(r){setTimeout(r,600);});}).catch(function(){});
+    }catch(e){return Promise.resolve();}
+  }
+  function refocus(){var t=track();try{var cp=t&&t.getCapabilities?t.getCapabilities():{};if(cp.focusMode&&cp.focusMode.indexOf('continuous')>=0)t.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(function(){});}catch(e){}}
+  var shooting=false;
   function capture(){
-    var c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;
-    c.getContext('2d').drawImage(video,0,0);
+    if(shooting||!STATION)return;shooting=true;
+    var box=itemBox();
+    focusOn(box).then(function(){shoot(box);}).catch(function(){}).then(function(){shooting=false;refocus();});
+  }
+  function shoot(box){
+    var vw=video.videoWidth,vh=video.videoHeight,sx=0,sy=0,sw=vw,sh=vh;
+    if(box){
+      sw=Math.max(Math.round(box.w*vw),Math.min(vw,480));sh=Math.max(Math.round(box.h*vh),Math.min(vh,360));
+      sx=Math.round((box.x+box.w/2)*vw-sw/2);sy=Math.round((box.y+box.h/2)*vh-sh/2);
+      sx=Math.min(Math.max(0,sx),vw-sw);sy=Math.min(Math.max(0,sy),vh-sh);
+    }
+    var c=document.createElement('canvas');c.width=sw;c.height=sh;
+    c.getContext('2d').drawImage(video,sx,sy,sw,sh,0,0,sw,sh);
     flash.classList.add('go');setTimeout(function(){flash.classList.remove('go');},60);
     c.toBlob(async function(blob){
       var rec={id:(crypto.randomUUID?crypto.randomUUID():String(Date.now())),mode:mode,at:new Date().toISOString(),blob:blob,sent:false};
@@ -226,6 +287,14 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   document.getElementById('modes').onclick=function(e){var b=e.target.closest('button');if(!b||b.disabled)return;
     mode=b.dataset.mode;[].forEach.call(this.children,function(x){x.classList.toggle('on',x===b);});};
 
+  var gate=document.getElementById('gate'),gSel=document.getElementById('gateStation'),gOk=document.getElementById('gateOk'),gGo=document.getElementById('gateGo'),stnEl=document.getElementById('stn');
+  var wantStn=new URLSearchParams(location.search).get('station');if(wantStn&&STATIONS[wantStn])gSel.value=wantStn;
+  gOk.onchange=function(){gGo.disabled=!gOk.checked;};
+  gGo.onclick=function(){try{localStorage.setItem(REG_KEY,JSON.stringify({station:gSel.value,at:new Date().toISOString()}));}catch(e){msg.textContent='This browser cannot remember the station setting.';return;}gate.hidden=true;boot();};
+  document.getElementById('gateNo').onclick=function(){location.href='/';};
+  function showStn(){stnEl.textContent=STATIONS[STATION]+' ';var b=document.createElement('button');b.textContent='Stop using this device';b.onclick=function(){if(!window.confirm('Stop using this device as a station? The camera turns off.'))return;try{localStorage.removeItem(REG_KEY);}catch(e){}location.reload();};stnEl.appendChild(b);}
+  function boot(){
+  STATION=reg().station;showStn();
   openDb().then(function(d){db=d;flush();}).catch(function(){msg.textContent='Local storage unavailable; captures stay in memory only.';});
   // Phone-friendly camera: pick a lens, keep the screen awake, recover after the tab sleeps.
   var camSel=document.getElementById('cam'),looping=false,wake=null;
@@ -235,7 +304,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   }
   function startCam(id){
     var old=video.srcObject;if(old)old.getTracks().forEach(function(t){t.stop();});
-    var v={width:{ideal:1920},height:{ideal:1080}};
+    var v={width:{ideal:2560},height:{ideal:1440}};
     if(id)v.deviceId={exact:id};else v.facingMode='environment';
     return navigator.mediaDevices.getUserMedia({video:v,audio:false}).then(function(s){
       video.srcObject=s;var tr=s.getVideoTracks()[0];
@@ -264,7 +333,9 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   startCam(savedCam||null).catch(function(){return savedCam?startCam(null):Promise.reject(arguments[0]);})
     .then(keepAwake)
     .catch(function(e){badge.textContent='No camera';msg.textContent='Camera blocked or missing: '+e.message;});
-  window.__ME={get state(){return state;},get count(){return n;},flush:flush};
+  }
+  if(reg())boot();else{gate.hidden=false;badge.textContent='Not a station';}
+  window.__ME={get station(){return STATION;},get state(){return state;},get count(){return n;},flush:flush};
 })();
 </script>
 </body>
