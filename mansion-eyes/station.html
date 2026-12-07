@@ -313,7 +313,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     if(warm<10){warm++;return;}
     var g=gray();
     if(!prev){prev=g;return;}
-    var motion=diff(g,prev);prev=g;
+    var motion=diff(g,prev);prev=g;if(motion>dbgMax)dbgMax=motion;dbgTicks++;
     if(!base){var saved=forceLearn?null:loadEmpty();forceLearn=false;if(saved){base=saved.base;emptySig=saved.sig;settledSig=emptySig;}else{base=g;emptySig=signature();settledSig=emptySig;saveEmpty();}lastSig=null;quietSince=now;dirty=changed(signature(),emptySig)>=CHG_FRAC;setState('empty',READY);return;}
     meter.style.width=Math.min(100,diff(g,base)*3)+'%';
     if(motion>=STILL_MAX){dirty=true;stillSince=0;quietSince=now;if(state!=='moving')setState('moving',lastSig?'Item moving\u2026':'Something moved\u2026');return;}
@@ -331,7 +331,8 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     if(changed(sig,emptySig)<CHG_FRAC){lastSig=null;base=g;setState('empty',READY);return;}
     capture(!!lastSig); // new item, or the item was flipped / swapped
   }
-  window.__MEdbg=function(){var s=signature();return {state:state,toSettled:changed(s,settledSig),toEmpty:changed(s,emptySig),dirty:dirty};};
+  var dbgMax=0,dbgTicks=0;
+  window.__MEdbg=function(){var s=signature(),o={state:state,n:n,toSettled:+changed(s,settledSig).toFixed(4),toEmpty:+changed(s,emptySig).toFixed(4),dirty:dirty,maxMotion:+dbgMax.toFixed(2),ticks:dbgTicks,vis:document.visibilityState};dbgMax=0;dbgTicks=0;return o;};
 
   document.getElementById('recal').onclick=function(){forceLearn=true;base=null;prev=null;warm=0;lastSig=null;};
   document.getElementById('manual').onclick=function(){if(video.videoWidth)capture();};
