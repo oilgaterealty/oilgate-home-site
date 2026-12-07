@@ -266,9 +266,9 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     if(shooting||!STATION||!video.videoWidth)return;shooting=true;
     var box=itemBox();setState('capturing','Scanning\u2026');
     focusOn(box).then(function(){return photoCanvas(box).catch(function(){return videoBest(box);});})
-      .then(function(c){lastSig=signature();return save(c,again);})
+      .then(function(c){lastSig=signature();settledSig=lastSig;return save(c,again);})
       .catch(function(e){msg.textContent='Capture failed: '+(e&&e.message);})
-      .then(function(){shooting=false;prev=null;stillSince=0;refocus();setState('captured','Got it \u00b7 flip it or swap it');});
+      .then(function(){shooting=false;prev=null;stillSince=0;refocus();setState('captured',GOT);});
   }
   function save(c,again){
     flash.classList.add('go');setTimeout(function(){flash.classList.remove('go');},60);
@@ -292,33 +292,48 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   }
   function mark(rec){var p=document.querySelector('#r-'+CSS.escape(rec.id)+' .pill');if(p){p.className='pill sent';p.textContent='uploaded';}}
 
-  var SETTLE_MS=900,lastT=0;
+  // Scene logic: after anything moves and the view is still again, compare the new view with the
+  // last settled one. Different -> photo (also catches a page flipped where it already lay).
+  // Same as the empty surface -> back to Ready. Same as before -> nothing.
+  var READY='Ready \u00b7 place an item',GOT='Got it \u00b7 flip it or swap it';
+  var lastT=0,settledSig=null,emptySig=null,dirty=false,quietSince=0,CHG_PIX=18,CHG_FRAC=.015;
+  function detail(a){var t=0;for(var y=0;y<SH-1;y++)for(var x=0;x<SW-1;x++){var i=y*SW+x;t+=Math.abs(a[i]-a[i+1])+Math.abs(a[i]-a[i+SW]);}return t/((SW-1)*(SH-1));}
+  // The empty surface is remembered on this device, so a reload with an item on the stand
+  // does not mistake the item for the table. "Reset empty surface" learns it again.
+  var forceLearn=false;
+  function pack(a){var u=new Uint8Array(a.length);for(var i=0;i<a.length;i++)u[i]=Math.max(0,Math.min(255,Math.round(a[i])));var t='';for(var j=0;j<u.length;j++)t+=String.fromCharCode(u[j]);return btoa(t);}
+  function unpack(t,len){var r=atob(t);if(r.length!==len)return null;var a=new Float32Array(len);for(var i=0;i<len;i++)a[i]=r.charCodeAt(i);return a;}
+  function loadEmpty(){try{var o=JSON.parse(localStorage.getItem('me-empty')||'null');if(!o)return null;var e=unpack(o.sig,SW*SH),b=unpack(o.base,W*H);return e&&b?{sig:e,base:b}:null;}catch(e){return null;}}
+  function saveEmpty(){try{localStorage.setItem('me-empty',JSON.stringify({sig:pack(emptySig),base:pack(base),at:new Date().toISOString()}));}catch(e){}}
+  function changed(a,b){if(!a||!b)return 1;var c=0;for(var i=0;i<a.length;i++)if(Math.abs(a[i]-b[i])>CHG_PIX)c++;return c/a.length;}
   function tick(now){
     requestAnimationFrame(tick);
     if(paused||shooting||!video.videoWidth)return;
     if(now-lastT<120)return;lastT=now; // ~8 checks a second keeps the phone cool
-    if(warm<10){warm++;return;} // let exposure settle before learning the empty surface
+    if(warm<10){warm++;return;}
     var g=gray();
-    if(!base){base=g;prev=g;setState('empty','Ready \u00b7 place an item');return;}
     if(!prev){prev=g;return;}
-    var fromBase=diff(g,base),motion=diff(g,prev);prev=g;
-    meter.style.width=Math.min(100,fromBase*3)+'%';
-    if(state==='empty'){
-      if(fromBase>CHANGE_ON){setState('moving','Item detected\u2026');stillSince=0;}
-      else{for(var i=0;i<g.length;i++)base[i]+=(g[i]-base[i])*EMPTY_ADAPT;}
+    var motion=diff(g,prev);prev=g;
+    if(!base){var saved=forceLearn?null:loadEmpty();forceLearn=false;if(saved){base=saved.base;emptySig=saved.sig;settledSig=emptySig;}else{base=g;emptySig=signature();settledSig=emptySig;saveEmpty();}lastSig=null;quietSince=now;dirty=changed(signature(),emptySig)>=CHG_FRAC;setState('empty',READY);return;}
+    meter.style.width=Math.min(100,diff(g,base)*3)+'%';
+    if(motion>=STILL_MAX){dirty=true;stillSince=0;quietSince=now;if(state!=='moving')setState('moving',lastSig?'Item moving\u2026':'Something moved\u2026');return;}
+    if(!dirty){
+      // quiet: follow slow light changes so they never look like a new item
+      if(now-quietSince>30000){quietSince=now;var q=signature();if(changed(q,settledSig)<CHG_FRAC){settledSig=q;if(state==='empty'&&changed(q,emptySig)<CHG_FRAC){emptySig=q;base=g;saveEmpty();}}}
       return;
     }
-    if(fromBase<CHANGE_OFF){lastSig=null;stillSince=0;setState('empty','Ready \u00b7 place an item');return;}
-    if(motion>=STILL_MAX){stillSince=0;if(state!=='moving')setState('moving',lastSig?'Item moving\u2026':'Item detected\u2026');return;}
-    if(state==='moving'||state==='still'){
-      if(!stillSince){stillSince=now;setState('still','Hold still\u2026');return;}
-      if(now-stillSince<(lastSig?SETTLE_MS:STILL_MS))return;
-      if(lastSig&&diff(signature(),lastSig)<SAME_MAX){setState('captured','Got it \u00b7 flip it or swap it');return;}
-      capture(!!lastSig); // first photo, or the item was flipped / swapped
-    }
+    if(!stillSince){stillSince=now;setState('still','Hold still\u2026');return;}
+    if(now-stillSince<STILL_MS)return;
+    dirty=false;stillSince=0;quietSince=now;
+    var sig=signature();
+    if(changed(sig,settledSig)<CHG_FRAC){setState(lastSig?'captured':'empty',lastSig?GOT:READY);return;}
+    settledSig=sig;
+    if(changed(sig,emptySig)<CHG_FRAC){lastSig=null;base=g;setState('empty',READY);return;}
+    capture(!!lastSig); // new item, or the item was flipped / swapped
   }
+  window.__MEdbg=function(){var s=signature();return {state:state,toSettled:changed(s,settledSig),toEmpty:changed(s,emptySig),dirty:dirty};};
 
-  document.getElementById('recal').onclick=function(){base=null;warm=0;};
+  document.getElementById('recal').onclick=function(){forceLearn=true;base=null;prev=null;warm=0;lastSig=null;};
   document.getElementById('manual').onclick=function(){if(video.videoWidth)capture();};
   document.getElementById('pause').onclick=function(e){paused=!paused;e.target.textContent=paused?'Resume':'Pause';badge.textContent=paused?'Paused':badge.textContent;};
   document.getElementById('modes').onclick=function(e){var b=e.target.closest('button');if(!b||b.disabled)return;
