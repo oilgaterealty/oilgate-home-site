@@ -71,8 +71,8 @@ td.wrap{white-space:normal;min-width:220px;max-width:360px}
 
   <div id="signin" class="card" style="display:none">
     <h2>Sign in first</h2>
-    <p class="muted">This page uses your Oilgate Home sign-in. Parents only.</p>
-    <a class="btn" href="/">Open Oilgate Home</a>
+    <p class="muted">This page uses your Oilgate Wellness sign-in. Parents only.</p>
+    <a class="btn" href="/">Open Oilgate Wellness</a>
   </div>
 
   <div id="app">
@@ -147,7 +147,7 @@ function log(kind,text){var p=document.createElement('p');p.className=kind;p.tex
 async function accessToken(){
   var r=await sb.auth.getSession();
   var s=r&&r.data&&r.data.session;
-  if(!s)throw Object.assign(new Error('Sign in on Oilgate Home first.'),{signin:true});
+  if(!s)throw Object.assign(new Error('Sign in on Oilgate Wellness first.'),{signin:true});
   return s.access_token;
 }
 async function api(path,opts){

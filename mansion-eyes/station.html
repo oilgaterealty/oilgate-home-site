@@ -68,7 +68,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
   <select id="gateStation" aria-label="Which station"><option value="station-1">Station 1 (Galaxy S21)</option><option value="station-2">Station 2 (Galaxy S8)</option></select>
   <label><input type="checkbox" id="gateOk"> Yes, this device sits on the stand and should take photos.</label>
   <button class="go" id="gateGo" disabled>Make this device a station</button>
-  <button id="gateNo">Not now, go to Oilgate Home</button>
+  <button id="gateNo">Not now, go to Oilgate Wellness</button>
 </div></div>
 <header>
   <h1>MANSION EYES</h1>
@@ -105,7 +105,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
       <span class="pill local" id="upState">Checking sign-in…</span>
       <button id="retry" hidden>Send unsent (<span id="unsent">0</span>)</button>
     </div>
-    <p class="note">Every capture is kept on this device first, then sent to the Home Lab review queue when this browser is signed in to Oilgate Home. <a href="/" target="_blank" rel="noopener">Sign in</a></p>
+    <p class="note">Every capture is kept on this device first, then sent to the Home Lab review queue when this browser is signed in to Oilgate Wellness. <a href="/" target="_blank" rel="noopener">Sign in</a></p>
   </aside>
 </main>
 <script src="vendor/supabase-2.120.0.js"></script>
@@ -151,7 +151,7 @@ details input{width:100%;margin:4px 0;background:var(--bg);color:var(--text);bor
     r.onsuccess=function(){var c=r.result;if(c){out.push(c.value);c.continue();}else res(out);};r.onerror=function(){res(out);};
   });}
 
-  // ---- upload: signed-in parent session (same browser storage as Oilgate Home) ----
+  // ---- upload: signed-in parent session (same browser storage as Oilgate Wellness) ----
   var SUPABASE_URL='https://qapbcjvcslablonfpuyd.supabase.co';
   var ANON_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFhcGJjanZjc2xhYmxvbmZwdXlkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNTAyNDIsImV4cCI6MjExMTcyNjI0Mn0.JStGdcXfiqTfa0hmxblTsRut-oS5k_9g8gCl8SxKAYc';
   var REG_KEY='me-station-reg',STATIONS={'station-1':'Station 1 (Galaxy S21)','station-2':'Station 2 (Galaxy S8)'};
